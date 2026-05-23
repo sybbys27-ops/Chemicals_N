@@ -149,15 +149,18 @@
 
 <div class="add-form-container">
         <h4>
-            <span>[+] 사용자 맞춤 약품 추가하기 (웹 자동저장)</span>
-            <div style="display: flex; gap: 6px; align-items: center;">
-                <button id="syncSettingBtn" class="util-btn" style="background:#555;" title="동기화 설정">⚙️</button>
-                <button id="syncUpBtn" class="util-btn" style="background:#b1a995; color:#111;">구름저장☁️</button>
-                <button id="syncDownBtn" class="util-btn" style="background:#e7a86b; color:#111;">불러오기☁️</button>
-                <button class="util-btn" onclick="exportCustomData()" style="margin-left: 10px;">파일 생성</button>
-                <label class="util-btn" style="cursor: pointer; display: inline-block; margin: 0;">
-                    파일 불러오기 <input type="file" id="importFile" accept=".json" style="display: none;" onchange="importCustomData(event)">
-                </label>
+            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                <span>[+] 사용자 맞춤 약품 추가하기 (웹 자동저장)</span>
+                <div style="display: flex; gap: 6px; align-items: center;">
+                    <span id="last-sync-time" style="font-size: 11px; color: #555; margin-right: 10px; font-weight: normal; font-family: 'Malgun Gothic', sans-serif;">마지막 수정: 기록 없음</span>
+                    <button id="syncSettingBtn" class="util-btn" style="background:#555;" title="동기화 설정">⚙️</button>
+                    <button id="syncUpBtn" class="util-btn" style="background:#b1a995; color:#111;">구름저장☁️</button>
+                    <button id="syncDownBtn" class="util-btn" style="background:#e7a86b; color:#111;">불러오기☁️</button>
+                    <button class="util-btn" onclick="exportCustomData()" style="margin-left: 10px;">파일 생성</button>
+                    <label class="util-btn" style="cursor: pointer; display: inline-block; margin: 0;">
+                        파일 불러오기 <input type="file" id="importFile" accept=".json" style="display: none;" onchange="importCustomData(event)">
+                    </label>
+                </div>
             </div>
         </h4>
 
@@ -227,13 +230,18 @@ window.onload = function() {
     const savedData = localStorage.getItem('customChemData');
     if (savedData) {
         try {
-            customChemData = JSON.parse(savedData);
+            const parsed = JSON.parse(savedData);
+            if (parsed && typeof parsed === 'object' && 'customChemData' in parsed) {
+                customChemData = parsed.customChemData || [];
+            } else {
+                customChemData = Array.isArray(parsed) ? parsed : [];
+            }
         } catch (e) {
             console.error("저장된 데이터 불러오기 실패", e);
         }
     }
     
-    updateGlobalChemData();
+    updateGlobalChemData(getSavedLastUpdated() || Date.now());
     
     // 2. 추가 폼 6칸 UI 생성
     const addDataRows = document.getElementById('addDataRows');
@@ -250,10 +258,72 @@ window.onload = function() {
     calculate();
 };
 
+function getSavedLastUpdated() {
+    const savedData = localStorage.getItem('customChemData');
+    if (!savedData) return 0;
+    try {
+        const parsed = JSON.parse(savedData);
+        if (parsed && typeof parsed === 'object' && 'lastUpdated' in parsed) {
+            return parsed.lastUpdated || 0;
+        }
+        return 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+// ==========================================
+// [공통 1단계] 타임스탬프 검사소 (Helper Function)
+// ==========================================
+function shouldUpdateFromCloud(localTime, cloudTime) {
+    if (!localTime) return true; 
+    if (!cloudTime) return false; 
+
+    if (cloudTime >= localTime) {
+        return true; 
+    } else {
+        return confirm(
+            "⚠️ 동기화 충돌 경고 ⚠️\n\n" +
+            "현재 내 PC에 작성된 내용이 구름(Gist) 데이터보다 더 최신입니다.\n" +
+            "과거의 구름 데이터로 정말 덮어쓰시겠습니까?\n\n" +
+            "( [취소]를 누르면 덮어쓰지 않고 현재 내용을 안전하게 유지합니다. )"
+        );
+    }
+}
+
+// ==========================================
+// [보너스] 시간 변환 및 화면 출력 함수
+// ==========================================
+function formatTimestamp(ms) {
+    if (!ms) return "기록 없음";
+    
+    const d = new Date(ms);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    
+    return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+function updateTimeDisplay() {
+    const timeText = formatTimestamp(getSavedLastUpdated());
+    const el = document.getElementById("last-sync-time");
+    if (el) {
+        el.textContent = `마지막 수정: ${timeText}`;
+    }
+}
+
 // 전체 데이터 갱신 및 로컬 저장소 동기화
-function updateGlobalChemData() {
+function updateGlobalChemData(timestamp = Date.now()) {
     chemData = [...baseChemData, ...customChemData];
-    localStorage.setItem('customChemData', JSON.stringify(customChemData)); 
+    const dataToSave = {
+        lastUpdated: timestamp,
+        customChemData: customChemData
+    };
+    localStorage.setItem('customChemData', JSON.stringify(dataToSave)); 
+    updateTimeDisplay();
     renderChemSelect();
 }
 
@@ -572,7 +642,16 @@ document.getElementById('syncUpBtn').addEventListener('click', () => {
     const originalText = btn.textContent;
     btn.textContent = "저장중...";
 
-    const content = JSON.stringify(customChemData, null, 2); // ❗사용자 데이터만 안전하게 포장❗
+    let lastUpdated = getSavedLastUpdated();
+    if (!lastUpdated) {
+        updateGlobalChemData(Date.now());
+        lastUpdated = getSavedLastUpdated();
+    }
+    const dataToSync = {
+        lastUpdated: lastUpdated,
+        customChemData: customChemData
+    };
+    const content = JSON.stringify(dataToSync, null, 2);
 
     if(!syncInfo.gistId) {
         fetch("https://api.github.com/gists", {
@@ -615,11 +694,28 @@ document.getElementById('syncDownBtn').addEventListener('click', () => {
         const file = data.files && data.files["chemical_custom_data.json"];
         if(file) {
             try {
-                const imported = JSON.parse(file.content);
-                customChemData = imported; // 데이터 덮어쓰기
-                updateGlobalChemData(); // UI 목록 및 로컬스토리지 갱신
-                calculate(); // 화면 재계산
-                alert("구름에서 사용자 약품 데이터를 성공적으로 불러왔습니다! ☁️");
+                const incomingData = JSON.parse(file.content);
+                
+                let cloudData = [];
+                let cloudTime = 0;
+                if (incomingData && typeof incomingData === 'object' && 'customChemData' in incomingData) {
+                    cloudData = incomingData.customChemData || [];
+                    cloudTime = incomingData.lastUpdated || 0;
+                } else {
+                    cloudData = Array.isArray(incomingData) ? incomingData : [];
+                    cloudTime = 0;
+                }
+
+                const localTime = getSavedLastUpdated();
+
+                if (shouldUpdateFromCloud(localTime, cloudTime)) {
+                    customChemData = cloudData;
+                    updateGlobalChemData(cloudTime || Date.now()); // 구름의 타임스탬프로 저장
+                    calculate(); // 화면 재계산
+                    alert("구름에서 사용자 약품 데이터를 성공적으로 불러왔습니다! ☁️");
+                } else {
+                    console.log("보호 모드 작동: 로컬 최신 데이터 유지됨");
+                }
             } catch(e) { alert("데이터 파싱 오류가 발생했습니다."); }
         } else { alert("저장된 약품 데이터를 찾을 수 없습니다."); }
     }).catch(err => { btn.textContent = originalText; alert("다운로드 오류: " + err); });
